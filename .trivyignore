@@ -1,0 +1,10 @@
+# Trivy suppressions. Each entry needs a reason and an expiry (exp:), after which
+# the finding fails the audit again and has to be re-reviewed.
+
+# docutils 0.22.4: LaTeX-writer info disclosure (HIGH) and HTML-writer XSS (MEDIUM).
+# Fixed in 0.23.1, but it can't be installed yet: Sphinx and sphinx_rtd_theme both pin
+# docutils<0.23, and they only arrive via scholarly -> sphinx_rtd_theme -> Sphinx.
+# Scholar Watch never uses docutils, and it is not bundled into ScholarWatch.exe.
+# Reviewed 2026-12-30. On expiry, check whether Sphinx now allows docutils>=0.23.1.
+CVE-2026-144963 exp:2027-03-31
+CVE-2026-144966 exp:2027-03-31
