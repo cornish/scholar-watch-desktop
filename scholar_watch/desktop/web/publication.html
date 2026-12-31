@@ -87,7 +87,7 @@
             html += '<div class="card chart-container"><div id="chart-pub"></div></div>';
 
             html += '<div class="card"><h2 class="card-title">Citation History</h2>';
-            html += '<div class="table-wrapper"><table><thead><tr><th>Date</th><th>Citation Count</th></tr></thead><tbody>';
+            html += '<div class="table-wrapper"><table><thead><tr><th data-default-sort="desc">Date</th><th>Citation Count</th></tr></thead><tbody>';
             for (const snap of data.snapshots) {
                 html += '<tr><td>' + escapeHtml(snap.date) + '</td><td>' + snap.citation_count + '</td></tr>';
             }

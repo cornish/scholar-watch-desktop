@@ -139,7 +139,7 @@ def get_researcher_detail(scholar_id):
 
         calc = MetricsCalculator(session)
         metrics = calc.compute(scholar_id)
-        computed_h, h_candidates = calc.h_index_candidates(scholar_id)
+        outlook = calc.h_index_candidates(scholar_id)
 
         # Generate chart JSON
         cite_fig = charts.citation_timeline(session, researcher.id)
@@ -274,8 +274,9 @@ def get_researcher_detail(scholar_id):
                 "citations_needed": c.citations_needed,
                 "velocity": round(c.velocity, 4),
                 "days_to_h": c.days_to_h,
+                "in_core": c.in_core,
             }
-            for c in h_candidates
+            for c in (outlook.candidates if outlook else [])
         ]
 
         return {
@@ -292,7 +293,9 @@ def get_researcher_detail(scholar_id):
             "interests": interests,
             "snapshot_count": snapshot_count,
             "pub_delta_since": pub_delta_since,
-            "computed_h": computed_h,
+            "computed_h": outlook.h_index if outlook else 0,
+            "h_papers_short": outlook.papers_short if outlook else None,
+            "h_projected_days": outlook.projected_days if outlook else None,
             "h_candidates": h_candidates_list,
         }
     finally:

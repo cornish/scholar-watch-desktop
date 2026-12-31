@@ -41,13 +41,24 @@ class ResearcherMetrics:
 
 @dataclass
 class HIndexCandidate:
-    """A paper near the h-index threshold."""
+    """A paper that still needs citations to count toward h+1."""
     title: str
     publication_id: int
     current_citations: int
     citations_needed: int
-    velocity: float
-    days_to_h: float | None  # estimated days to cross threshold at current velocity
+    velocity: float  # blended 30/90-day citations per day
+    days_to_h: float | None  # estimated days to reach h+1 citations at that velocity
+    in_core: bool = False  # currently counts toward h but sits exactly at h
+
+
+@dataclass
+class HIndexOutlook:
+    """What it takes to move the h-index from h to h+1."""
+    h_index: int
+    target: int  # h + 1
+    papers_short: int  # how many more papers must reach `target` citations
+    projected_days: float | None  # when the papers_short-th fastest paper gets there
+    candidates: list[HIndexCandidate] = field(default_factory=list)
 
 
 class MetricsCalculator:
@@ -137,28 +148,7 @@ class MetricsCalculator:
 
         current = snapshots[0]
         now = datetime.utcnow()
-        window_start = now - timedelta(days=self.window_days)
-
-        # Find the snapshot closest to window_start
-        window_snapshot = None
-        for snap in snapshots:
-            if snap.recorded_at <= window_start:
-                window_snapshot = snap
-                break
-
-        if window_snapshot and window_snapshot.id != current.id:
-            delta = current.citation_count - window_snapshot.citation_count
-            days_elapsed = (current.recorded_at - window_snapshot.recorded_at).total_seconds() / 86400
-            velocity = delta / max(days_elapsed, 1)
-        elif len(snapshots) >= 2:
-            # Use earliest available if no snapshot before window
-            earliest = snapshots[-1]
-            delta = current.citation_count - earliest.citation_count
-            days_elapsed = (current.recorded_at - earliest.recorded_at).total_seconds() / 86400
-            velocity = delta / max(days_elapsed, 1)
-        else:
-            delta = None
-            velocity = 0.0
+        delta, velocity = self._window_velocity(snapshots, self.window_days, now)
 
         previous_citations = snapshots[1].citation_count if len(snapshots) >= 2 else None
         citation_delta = current.citation_count - previous_citations if previous_citations is not None else delta
@@ -184,6 +174,39 @@ class MetricsCalculator:
             new_citations_7d=new_7d,
             new_citations_30d=new_30d,
         )
+
+    @staticmethod
+    def _window_velocity(
+        snapshots: list, window_days: int, now: datetime
+    ) -> tuple[int | None, float]:
+        """Return (citation delta, citations/day) over roughly *window_days*.
+
+        Baseline is the newest snapshot at or before the window start; if the
+        history is shorter than the window, the earliest snapshot is used.
+        *snapshots* must be ordered most-recent-first.
+        """
+        current = snapshots[0]
+        window_start = now - timedelta(days=window_days)
+        baseline = next((s for s in snapshots if s.recorded_at <= window_start), None)
+        if baseline is None or baseline.id == current.id:
+            if len(snapshots) < 2:
+                return None, 0.0
+            baseline = snapshots[-1]
+        delta = current.citation_count - baseline.citation_count
+        days_elapsed = (current.recorded_at - baseline.recorded_at).total_seconds() / 86400
+        return delta, delta / max(days_elapsed, 1)
+
+    def _blended_velocity(self, snapshots: list, now: datetime) -> float:
+        """Average of 30- and 90-day velocity.
+
+        Snapshots are ~weekly, so a 30-day window swings on a single citation;
+        mixing in 90 days steadies it while still favouring recent momentum.
+        """
+        if len(snapshots) < 2:
+            return 0.0
+        _, v30 = self._window_velocity(snapshots, 30, now)
+        _, v90 = self._window_velocity(snapshots, 90, now)
+        return max((v30 + v90) / 2, 0.0)
 
     @staticmethod
     def _citations_since(
@@ -269,11 +292,17 @@ class MetricsCalculator:
 
         return weighted[-1][0]
 
-    def h_index_candidates(self, scholar_id: str, max_results: int = 10) -> list[HIndexCandidate]:
-        """Find papers just below the h-index threshold.
+    def h_index_candidates(self, scholar_id: str) -> HIndexOutlook | None:
+        """Work out what it takes to move the h-index from h to h+1.
 
-        Returns papers that are closest to pushing the h-index up by one,
-        sorted by fewest citations needed (then highest velocity).
+        Reaching h+1 needs h+1 papers with at least h+1 citations, so papers
+        sitting exactly at h (inside the current h-core) must each gain one
+        too; usually several papers have to cross, not just one.
+
+        Candidates are ranked by estimated days to reach h+1 citations at
+        their blended 30/90-day velocity, not by how few they need, so a
+        fast-moving paper further back isn't hidden behind stalled ones.
+        Stalled papers are listed only when they're close (within ~10%).
         """
         researcher = (
             self.session.query(Researcher)
@@ -281,9 +310,7 @@ class MetricsCalculator:
             .first()
         )
         if not researcher:
-            return []
-
-        from .models import CitationSnapshot, Publication
+            return None
 
         publications = (
             self.session.query(Publication)
@@ -291,14 +318,20 @@ class MetricsCalculator:
             .all()
         )
 
-        # Get latest citation count + velocity for each publication
-        pub_info = []
+        now = datetime.utcnow()
+        pub_info = []  # (pub_id, title, citations, velocity)
         for pub in publications:
-            pm = self._compute_paper_metrics(pub)
-            if pm:
-                pub_info.append((pub.id, pub.title, pm.current_citations, pm.velocity))
+            snapshots = (
+                self.session.query(CitationSnapshot)
+                .filter(CitationSnapshot.publication_id == pub.id)
+                .order_by(CitationSnapshot.recorded_at.desc())
+                .all()
+            )
+            if not snapshots:
+                continue
+            pub_info.append((pub.id, pub.title, snapshots[0].citation_count,
+                             self._blended_velocity(snapshots, now)))
 
-        # Sort by citations desc to compute h-index
         pub_info.sort(key=lambda x: x[2], reverse=True)
 
         h_index = 0
@@ -306,34 +339,39 @@ class MetricsCalculator:
             if cites >= rank:
                 h_index = rank
 
-        # Target: to increase h to h+1, we need (h+1) papers with >= (h+1) citations.
-        # Papers currently at rank <= h already have enough.
-        # Papers at rank > h that have fewer than (h+1) citations are candidates.
         target = h_index + 1
+        papers_short = max(target - sum(1 for p in pub_info if p[2] >= target), 0)
+        near = max(3, -(-target // 10))  # stalled papers this close are still worth listing
+
         candidates = []
         for rank, (pub_id, title, cites, vel) in enumerate(pub_info, 1):
-            if rank <= h_index:
-                continue  # already contributing
             needed = target - cites
             if needed <= 0:
-                # This paper already has enough — it would push h up
-                needed = 0
-            if needed > target:
-                continue  # too far away to be interesting
-
-            days_to_h = None
-            if vel > 0 and needed > 0:
-                days_to_h = round(needed / vel, 1)
-
+                continue  # already has h+1 citations
+            if vel <= 0 and needed > near:
+                continue  # stalled and far away: noise
             candidates.append(HIndexCandidate(
                 title=title,
                 publication_id=pub_id,
                 current_citations=cites,
                 citations_needed=needed,
                 velocity=vel,
-                days_to_h=days_to_h,
+                days_to_h=round(needed / vel, 1) if vel > 0 else None,
+                in_core=rank <= h_index,
             ))
 
-        # Sort: fewest citations needed first, then highest velocity
-        candidates.sort(key=lambda c: (c.citations_needed, -c.velocity))
-        return h_index, candidates[:max_results]
+        candidates.sort(key=lambda c: (c.days_to_h is None,
+                                       c.days_to_h if c.days_to_h is not None else 0,
+                                       c.citations_needed))
+
+        # The h-index ticks up once the papers_short-th fastest paper arrives.
+        etas = [c.days_to_h for c in candidates if c.days_to_h is not None]
+        projected = etas[papers_short - 1] if 0 < papers_short <= len(etas) else None
+
+        return HIndexOutlook(
+            h_index=h_index,
+            target=target,
+            papers_short=papers_short,
+            projected_days=projected,
+            candidates=candidates,
+        )
