@@ -28,6 +28,7 @@ def start_app(config: AppConfig) -> None:
     setup_logging(log_dir=str(PROJECT_ROOT / "logs"))
     init_db(config)
     api.set_config(config)
+    api.start_background_update_check()
 
     eel.init(_web_dir())
 

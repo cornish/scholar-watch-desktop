@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scholar-watch"
-version = "1.2.0"
+dynamic = ["version"]
 description = "Desktop app to track citation performance of researchers on Google Scholar"
 requires-python = ">=3.10"
 dependencies = [
@@ -30,3 +30,6 @@ scholar-watch = "scholar_watch.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["scholar_watch*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "scholar_watch.__version__"}

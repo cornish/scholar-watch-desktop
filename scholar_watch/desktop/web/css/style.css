@@ -595,3 +595,34 @@ select, input[type="text"] {
 .notification-title { font-weight: 600; margin-bottom: 0.25rem; }
 .notification-message { font-size: 0.9rem; color: var(--gray-500); }
 .notification-time { font-size: 0.8rem; color: var(--gray-500); white-space: nowrap; }
+
+/* Update banner */
+.update-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+    padding: 0.75rem 1rem;
+    margin-bottom: 1rem;
+    border-radius: 6px;
+    background: var(--primary-light);
+    border: 1px solid #bfdbfe;
+    color: var(--gray-900);
+    font-size: 0.9rem;
+}
+.update-current { color: var(--gray-500); }
+.update-error { color: var(--danger); margin-top: 0.25rem; }
+.update-actions { display: flex; align-items: center; gap: 0.5rem; }
+.update-progress {
+    width: 160px;
+    height: 8px;
+    border-radius: 4px;
+    background: #bfdbfe;
+    overflow: hidden;
+}
+.update-progress > div {
+    height: 100%;
+    background: var(--primary);
+    transition: width 0.3s;
+}

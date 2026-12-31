@@ -87,6 +87,9 @@ jobs:
           mv artifacts/ScholarWatch-windows/ScholarWatch.exe ScholarWatch-windows.exe
           mv artifacts/ScholarWatch-macos/ScholarWatch ScholarWatch-macos
           chmod +x ScholarWatch-macos
+          # The in-app updater refuses to install a download that isn't listed here.
+          sha256sum ScholarWatch-windows.exe ScholarWatch-macos > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
@@ -94,4 +97,5 @@ jobs:
           files: |
             ScholarWatch-windows.exe
             ScholarWatch-macos
+            SHA256SUMS.txt
           generate_release_notes: true

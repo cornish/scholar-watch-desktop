@@ -48,6 +48,26 @@
                 <span id="citing-status" style="font-size:0.9rem; color: var(--gray-500);"></span>
             </div>
         </div>
+
+        <div class="card">
+            <h2 class="card-title">Updates</h2>
+            <p style="color: var(--gray-500); margin-bottom: 1rem;">
+                You're running Scholar Watch <strong id="current-version"></strong>.
+                When a new version is released on GitHub, a banner offers to install it and restart.
+                The check is one request to GitHub and sends nothing about you.</p>
+
+            <div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:1.25rem;">
+                <label class="switch-label" style="display:inline-flex; align-items:center; gap:0.5rem;">
+                    <input type="checkbox" id="update-auto" onchange="toggleUpdateAuto()">
+                    Check for updates when the app starts
+                </label>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+                <button class="btn btn-outline" onclick="checkUpdatesNow()" id="update-check-btn">Check now</button>
+                <span id="update-status" style="font-size:0.9rem; color: var(--gray-500);"></span>
+            </div>
+        </div>
     </div>
 
     <script src="js/app.js"></script>
@@ -75,6 +95,38 @@
             if (r.error) { showAlert(r.error, "danger"); return; }
             showAlert(r.message, "success");
             setTimeout(loadCitingSettings, 2500);
+        }
+
+        // Called by app.js whenever update status refreshes.
+        function onUpdateStatus(s) {
+            document.getElementById("current-version").textContent = s.current_version;
+            document.getElementById("update-auto").checked = !!s.auto_check;
+            const el = document.getElementById("update-status");
+            if (s.checking) el.textContent = "Checking…";
+            else if (s.available) el.textContent = "Version " + s.latest_version + " is available — see the banner above.";
+            else if (s.checked && s.latest_version) el.textContent = "You're up to date.";
+            else if (s.checked) el.textContent = "Couldn't reach GitHub. Try again later.";
+            else el.textContent = "";
+        }
+
+        async function checkUpdatesNow() {
+            const btn = document.getElementById("update-check-btn");
+            btn.disabled = true;
+            document.getElementById("update-status").textContent = "Checking…";
+            try {
+                const s = await eel.check_for_updates_now()();
+                try { sessionStorage.removeItem("update-later"); } catch (e) {}
+                renderUpdateBanner(s);
+                onUpdateStatus(s);
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function toggleUpdateAuto() {
+            const enabled = document.getElementById("update-auto").checked;
+            await eel.set_update_auto_check(enabled)();
+            showAlert("Automatic update checks " + (enabled ? "on" : "off") + ".", "success");
         }
 
         loadCitingSettings();

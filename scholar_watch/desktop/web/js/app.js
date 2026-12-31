@@ -172,3 +172,114 @@ function makeTableSortable(table) {
         start();
     }
 })();
+
+// --- App updates -------------------------------------------------------------
+// Shows a banner on every page when a newer release is out. The startup check
+// runs in the background, so poll briefly until it has finished.
+
+var _updatePollTimer = null;
+
+function _updateDismissed(version) {
+    try { return sessionStorage.getItem("update-later") === version; } catch (e) { return false; }
+}
+
+function renderUpdateBanner(s) {
+    var existing = document.getElementById("update-banner");
+    var show = s && s.available && (s.state !== "idle" || !_updateDismissed(s.latest_version));
+    if (!show) { if (existing) existing.remove(); return; }
+
+    var banner = existing;
+    if (!banner) {
+        var container = document.querySelector(".container");
+        if (!container) return;
+        banner = document.createElement("div");
+        banner.id = "update-banner";
+        banner.className = "update-banner";
+        container.insertBefore(banner, container.firstChild);
+    }
+
+    var msg = '<strong>Scholar Watch ' + escapeHtml(s.latest_version) + ' is available</strong>' +
+        ' <span class="update-current">(you have ' + escapeHtml(s.current_version) + ')</span>';
+    var actions = '<button class="btn btn-ghost" onclick="eel.open_release_page()()">What&rsquo;s new</button>';
+
+    if (s.state === "downloading") {
+        var pct = s.total ? Math.floor(100 * s.done / s.total) : 0;
+        msg += ' &mdash; downloading&hellip; ' + pct + '%';
+        actions = '<div class="update-progress"><div style="width:' + pct + '%"></div></div>';
+    } else if (s.state === "ready" || s.state === "installing") {
+        msg += ' &mdash; restarting to finish the update&hellip;';
+        actions = '';
+    } else {
+        if (s.state === "error" && s.error) {
+            msg += '<div class="update-error">' + escapeHtml(s.error) + '</div>';
+        }
+        if (s.can_self_update) {
+            actions += '<button class="btn btn-primary" onclick="startUpdate()">' +
+                (s.state === "error" ? 'Try again' : 'Install &amp; restart') + '</button>';
+        } else {
+            actions += '<button class="btn btn-primary" onclick="eel.open_release_page()()">Download</button>';
+        }
+        actions += '<button class="btn btn-ghost" onclick="dismissUpdate(\'' +
+            escapeHtml(s.latest_version) + '\')">Later</button>';
+    }
+    banner.innerHTML = '<div class="update-msg">' + msg + '</div><div class="update-actions">' + actions + '</div>';
+}
+
+function dismissUpdate(version) {
+    try { sessionStorage.setItem("update-later", version); } catch (e) {}
+    var b = document.getElementById("update-banner");
+    if (b) b.remove();
+}
+
+async function refreshUpdateStatus() {
+    var s;
+    try { s = await eel.get_update_status()(); } catch (e) { return null; }
+    renderUpdateBanner(s);
+    if (typeof onUpdateStatus === "function") onUpdateStatus(s);   // settings page hook
+    return s;
+}
+
+function pollUpdateStatus(intervalMs) {
+    clearTimeout(_updatePollTimer);
+    _updatePollTimer = setTimeout(async function tick() {
+        var s = await refreshUpdateStatus();
+        if (!s) return;
+        if (s.state === "downloading" || s.checking || (!s.checked && s.auto_check)) {
+            _updatePollTimer = setTimeout(tick, intervalMs);
+        } else if (s.state === "ready") {
+            finishUpdate();
+        }
+    }, intervalMs);
+}
+
+async function startUpdate() {
+    var r = await eel.download_update()();
+    if (r && r.error) { showAlert(r.error, "danger"); return; }
+    refreshUpdateStatus();
+    pollUpdateStatus(500);
+}
+
+async function finishUpdate() {
+    var r = await eel.install_update()();
+    if (r && r.error) { showAlert(r.error, "danger"); refreshUpdateStatus(); return; }
+    // The backend exits in a moment and the new version opens its own window.
+    setTimeout(function () {
+        document.body.innerHTML = '<div class="container"><div class="card" style="margin-top:3rem;">' +
+            '<h2 class="card-title">Updating Scholar Watch&hellip;</h2>' +
+            '<p>The new version will open in its own window in a few seconds. You can close this one.</p>' +
+            '</div></div>';
+        try { window.close(); } catch (e) {}
+    }, 800);
+}
+
+(function () {
+    function begin() { refreshUpdateStatus().then(function (s) {
+        if (s && s.state === "ready") finishUpdate();
+        else if (s && (s.checking || (!s.checked && s.auto_check))) pollUpdateStatus(2000);
+    }); }
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", begin);
+    } else {
+        begin();
+    }
+})();

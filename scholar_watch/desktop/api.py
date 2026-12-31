@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from datetime import timezone
+from pathlib import Path
 
 import eel
 
@@ -27,9 +28,11 @@ from ..models import (
 from ..settings_store import (
     BROWSER_CONNECTED,
     CITING_ENABLED,
+    UPDATE_AUTO_CHECK,
     get_bool,
     set_setting,
 )
+from .. import __version__, updater
 
 logger = logging.getLogger(__name__)
 
@@ -666,3 +669,154 @@ def set_citing_settings(enabled):
         return {"success": True}
     finally:
         session.close()
+
+
+# --- App updates ---------------------------------------------------------------
+
+_update_lock = threading.Lock()
+_update = {
+    "checked": False,        # a check has completed (successfully or not)
+    "checking": False,
+    "info": None,            # updater.ReleaseInfo for the latest release
+    "state": "idle",         # idle | downloading | ready | installing | error
+    "done": 0,
+    "total": 0,
+    "error": None,
+    "new_path": None,
+}
+
+
+def _run_update_check():
+    with _update_lock:
+        if _update["checking"]:
+            return
+        _update["checking"] = True
+    try:
+        info = updater.check_latest()
+        with _update_lock:
+            if info is not None:
+                _update["info"] = info
+            _update["checked"] = True
+    finally:
+        with _update_lock:
+            _update["checking"] = False
+
+
+def start_background_update_check():
+    """Called at startup: check GitHub for a newer release unless the user turned it off."""
+    session = _get_session()
+    try:
+        enabled = get_bool(session, UPDATE_AUTO_CHECK, True)
+    finally:
+        session.close()
+    if enabled:
+        threading.Thread(target=_run_update_check, daemon=True).start()
+
+
+@eel.expose
+def get_update_status():
+    """Current version, latest release (if known), and download/install progress."""
+    session = _get_session()
+    try:
+        auto = get_bool(session, UPDATE_AUTO_CHECK, True)
+    finally:
+        session.close()
+    with _update_lock:
+        info = _update["info"]
+        available = bool(info and info.version and updater.is_newer(info.version))
+        return {
+            "current_version": __version__,
+            "auto_check": auto,
+            "checked": _update["checked"],
+            "checking": _update["checking"],
+            "available": available,
+            "latest_version": info.version if info else None,
+            "notes": info.notes if available else "",
+            "page_url": info.page_url if info else None,
+            "can_self_update": updater.can_self_update() and bool(info and info.asset_url),
+            "state": _update["state"],
+            "done": _update["done"],
+            "total": _update["total"],
+            "error": _update["error"],
+        }
+
+
+@eel.expose
+def check_for_updates_now():
+    """Run an update check right away (Settings > Check now)."""
+    _run_update_check()
+    return get_update_status()
+
+
+@eel.expose
+def set_update_auto_check(enabled):
+    session = _get_session()
+    try:
+        set_setting(session, UPDATE_AUTO_CHECK, "1" if enabled else "0")
+        return {"success": True}
+    finally:
+        session.close()
+
+
+@eel.expose
+def open_release_page():
+    import webbrowser
+    with _update_lock:
+        info = _update["info"]
+    webbrowser.open(info.page_url if info else
+                    f"https://github.com/{updater.REPO}/releases/latest")
+    return {"success": True}
+
+
+@eel.expose
+def download_update():
+    """Start downloading + verifying the new version in the background."""
+    with _update_lock:
+        info = _update["info"]
+        if not (info and updater.is_newer(info.version)):
+            return {"error": "No update available."}
+        if not updater.can_self_update():
+            return {"error": "Automatic install only works in the packaged app."}
+        if _update["state"] in ("downloading", "installing"):
+            return {"success": True}
+        _update.update(state="downloading", done=0, total=info.asset_size or 0,
+                       error=None, new_path=None)
+
+    def progress(done, total):
+        with _update_lock:
+            _update["done"], _update["total"] = done, total
+
+    def _run():
+        try:
+            path = updater.download_update(info, progress)
+            with _update_lock:
+                _update.update(state="ready", new_path=str(path))
+        except Exception as e:
+            logger.exception("Update download failed")
+            with _update_lock:
+                _update.update(state="error", error=str(e))
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"success": True}
+
+
+@eel.expose
+def install_update():
+    """Swap in the downloaded version and restart. The app exits shortly after this returns."""
+    if _scrape_running:
+        return {"error": "A scrape is running. Install the update once it finishes."}
+    with _update_lock:
+        if _update["state"] != "ready" or not _update["new_path"]:
+            return {"error": "The update hasn't finished downloading."}
+        new_path = _update["new_path"]
+        _update["state"] = "installing"
+    try:
+        updater.launch_swap_helper(Path(new_path))
+    except Exception as e:
+        logger.exception("Could not start update helper")
+        with _update_lock:
+            _update.update(state="error", error=f"Could not start the installer: {e}")
+        return {"error": str(e)}
+    # Give the reply time to reach the page, then exit so the helper can swap the exe.
+    threading.Timer(1.5, lambda: os._exit(0)).start()
+    return {"success": True}
