@@ -26,7 +26,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e .
-          pip freeze > requirements-lock.txt
+          # Trivy only recognizes pip files named exactly requirements.txt, so the
+          # lock goes in its own folder under that name (scanning the repo root would
+          # pick up the unpinned requirements.txt instead).
+          mkdir -p lock
+          pip freeze --exclude-editable > lock/requirements.txt
+          wc -l lock/requirements.txt
 
       # Fail the run on MODERATE (MEDIUM) severity and above; LOW is reported in logs
       # but does not fail. Mirrors the "moderate, not just severe" gate.
@@ -34,7 +39,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
-          scan-ref: requirements-lock.txt
+          scan-ref: lock
           scanners: vuln
           severity: MEDIUM,HIGH,CRITICAL
           exit-code: "1"
